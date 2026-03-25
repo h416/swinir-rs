@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use indicatif::{ProgressBar, ProgressStyle};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -102,7 +102,9 @@ pub fn swinir_scale(input: &Path, output: &Path, factor: u32, crf: u32, model_ov
         input.display(), output.display()
     );
     println!(
-        "  FPS: {}, Frames: {}, Audio: {}",
+        "  {}x{} -> {}x{}, FPS: {}, Frames: {}, Audio: {}",
+        info.width, info.height,
+        info.width * factor, info.height * factor,
         info.fps,
         info.nb_frames,
         if info.has_audio { "yes" } else { "no" }
@@ -122,9 +124,17 @@ pub fn swinir_scale(input: &Path, output: &Path, factor: u32, crf: u32, model_ov
     let tmpdir = tempfile::tempdir().context("Failed to create temporary directory")?;
     println!("Temporary directory: {}", tmpdir.path().display());
     let frames_dir = tmpdir.path().join("frames");
-    let upscaled_dir = tmpdir.path().join("upscaled");
     std::fs::create_dir(&frames_dir)?;
-    std::fs::create_dir(&upscaled_dir)?;
+
+    // Extract audio before upscaling so it can be passed directly to the encoder
+    let audio_path = if info.has_audio {
+        println!("Extracting audio...");
+        let p = tmpdir.path().join("audio.aac");
+        ffmpeg::extract_audio(input, &p)?;
+        Some(p)
+    } else {
+        None
+    };
 
     // Extract frames
     println!("Extracting frames...");
@@ -140,34 +150,28 @@ pub fn swinir_scale(input: &Path, output: &Path, factor: u32, crf: u32, model_ov
     let total = frame_files.len();
     println!("  Extracted {} frames", total);
 
-    // Upscale frames one by one
-    let pb = ProgressBar::new(total as u64);
-    pb.set_style(
-        ProgressStyle::default_bar()
-            .template("Upscaling: [{bar:40}] {pos}/{len} ({eta}) {msg}")?
-    );
+    // Start encoder: upscaled frames are piped directly to ffmpeg (no temp files)
+    let out_width = info.width * factor;
+    let out_height = info.height * factor;
+    println!("Encoding: {}x{} -> {}x{}", info.width, info.height, out_width, out_height);
+    let mut encoder = ffmpeg::start_encoder(out_width, out_height, &info.fps, crf, audio_path.as_deref(), output)?;
+    let mut encoder_stdin = encoder.stdin.take().context("Failed to get encoder stdin")?;
 
+    // Upscale frames and pipe directly to encoder
     let upscale_start = Instant::now();
     for frame_path in &frame_files {
-        let frame_start = Instant::now();
-
         let img = image::open(frame_path)
             .with_context(|| format!("Failed to load frame: {}", frame_path.display()))?
             .to_rgb8();
 
         let upscaled = model.upscale(&img)?;
 
-        let out_name = frame_path.file_name().unwrap();
-        upscaled.save(upscaled_dir.join(out_name))?;
+        encoder_stdin.write_all(upscaled.as_raw())
+            .context("Failed to write frame to encoder")?;
 
-        // Delete original frame to save disk space
+        // Delete original frame to free disk space
         std::fs::remove_file(frame_path)?;
-
-        let elapsed = frame_start.elapsed();
-        pb.set_message(format!("{:.2}s/frame", elapsed.as_secs_f64()));
-        pb.inc(1);
     }
-    pb.finish_and_clear();
     let total_elapsed = upscale_start.elapsed();
     println!(
         "Upscaling: {}/{} done ({:.1}s, avg {:.2}s/frame)",
@@ -175,24 +179,12 @@ pub fn swinir_scale(input: &Path, output: &Path, factor: u32, crf: u32, model_ov
         total_elapsed.as_secs_f64() / total as f64,
     );
 
-    // Extract audio
-    let audio_path = if info.has_audio {
-        let p = tmpdir.path().join("audio.aac");
-        ffmpeg::extract_audio(input, &p)?;
-        Some(p)
-    } else {
-        None
-    };
-
-    // Combine frames and audio
-    println!("Combining video...");
-    ffmpeg::combine(
-        &upscaled_dir,
-        audio_path.as_deref(),
-        output,
-        &info.fps,
-        crf,
-    )?;
+    // Close stdin to signal end of stream, then wait for encoder to finish
+    drop(encoder_stdin);
+    let status = encoder.wait().context("Failed to wait for encoder")?;
+    if !status.success() {
+        anyhow::bail!("Encoder process failed");
+    }
 
     println!("Done: {}", output.display());
     Ok(())
