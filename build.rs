@@ -53,14 +53,18 @@ fn main() {
         .file("csrc/mps_helper.cpp")
         .include(&include1)
         .include(&include2)
-        .flag("-std=c++17")
+        .flag("-std=c++20")
         .flag("-Wno-unused-parameter")
         .flag("-Wno-missing-field-initializers")
         .compile("mps_helper");
 
     // macOS: add @executable_path/lib to rpath
     #[cfg(target_os = "macos")]
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/lib");
+    {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/lib");
+        // Cargo places test executables in <profile>/deps/.
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../lib");
+    }
 
     // Copy dylibs to lib/ next to the binary
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());

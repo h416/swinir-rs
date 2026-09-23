@@ -13,10 +13,10 @@ AI video/image upscaling on Apple Silicon using [SwinIR](https://github.com/Jing
 
 ## Requirements
 
-- macOS Apple Silicon (M1 or later)
+- macOS 14 or later on Apple Silicon (M1 or later)
 - Rust toolchain
 - ffmpeg (`brew install ffmpeg`)
-- Python 3 + PyTorch (only for model export)
+- Python 3.10 or later + PyTorch 2.13.0 (for building and model export)
 
 ## Setup
 
@@ -39,10 +39,15 @@ Alternatively, export models yourself (see [Model Export](#model-export) below).
 ### 2. Build
 
 ```bash
-cargo build --release
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install torch==2.13.0
+LIBTORCH_USE_PYTORCH=1 cargo build --release
 ```
 
-On the first build, libtorch (~300MB) is downloaded automatically. The build script copies dylibs to `target/release/lib/` and sets rpath, so no environment variables are needed.
+tch 0.26.0 requires libtorch 2.13.0. On Apple Silicon, torch-sys 0.26.0's automatic downloader looks for an older wheel filename that PyTorch 2.13.0 no longer publishes, so use the Python installation above when building. Activate the venv and set `LIBTORCH_USE_PYTORCH=1` for subsequent Cargo builds and tests as well.
+
+The build script copies dylibs to `target/release/lib/` and sets rpath. The resulting binary needs neither the venv nor `DYLD_LIBRARY_PATH` at runtime.
 
 ## Usage
 
@@ -126,7 +131,7 @@ If you want to export the TorchScript models yourself instead of downloading the
 
 1. Install Python dependencies:
    ```bash
-   pip install torch timm
+   pip install torch==2.13.0 timm
    ```
 
 2. Download SwinIR pretrained weights from the [official repository](https://github.com/JingyunLiang/SwinIR/releases):

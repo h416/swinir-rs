@@ -10,9 +10,9 @@ unsafe extern "C" {
 }
 
 /// Get raw C++ Module pointer from CModule
-/// SAFETY: CModule's internal layout has *mut C_IValue pointer as its first field.
-/// This depends on tch 0.23.x; layout may change on version update.
-/// tch version is pinned to =0.23 in Cargo.toml.
+/// SAFETY: In tch 0.26.0, CModule contains a single *mut CModule_ field.
+/// This relies on a private layout; recheck it when updating tch.
+/// tch version is pinned to =0.26.0 in Cargo.toml.
 fn cmodule_raw_ptr(model: &CModule) -> *mut std::ffi::c_void {
     unsafe { *(model as *const CModule as *const *mut std::ffi::c_void) }
 }
