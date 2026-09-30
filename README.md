@@ -6,7 +6,7 @@ AI video/image upscaling on Apple Silicon using [SwinIR](https://github.com/Jing
 
 - **SwinIR super-resolution** -- x2 and x4 upscaling for real-world video and PNG images
 - **MPS GPU acceleration** -- runs on Apple Silicon GPU via Metal Performance Shaders
-- **BFloat16 inference** -- optional BF16 mode for faster processing on M3+ chips
+- **BFloat16 inference** -- optional BF16 mode with compatible TorchScript models; performance depends on the model and hardware
 - **Tiled processing** -- handles large frames with configurable tile size and overlap blending
 - **ffmpeg fallback** -- bicubic, lanczos, and spline algorithms via ffmpeg (no GPU required)
 - **Self-contained binary** -- libtorch dylibs are bundled automatically; no `DYLD_LIBRARY_PATH` or venv needed
@@ -71,7 +71,7 @@ The build script copies dylibs to `target/release/lib/` and sets rpath. The resu
 | `--crf` | `18` | Output quality (0 = lossless, 51 = lowest) |
 | `-m`, `--model` | auto | Custom SwinIR model path (.pt) |
 | `--tile-size` | `256` | Tile size for SwinIR (must be multiple of 8, 0 = no tiling) |
-| `--bf16` | off | Use BFloat16 precision (M3+ chips recommended) |
+| `--bf16` | off | Use BFloat16 precision (requires a BF16-compatible TorchScript model) |
 | `--profile` | off | Print per-frame profiling breakdown |
 
 ### Tile Size
@@ -95,7 +95,7 @@ Use `--tile-size 0` to process the entire frame at once (requires more GPU memor
 # SwinIR x4 upscale with high quality
 ./target/release/swinir-rs input.mp4 output.mp4 x4 --crf 12
 
-# BFloat16 inference (faster on M3+)
+# BFloat16 inference (requires a compatible model)
 ./target/release/swinir-rs input.mp4 output.mp4 x2 --bf16
 
 # lanczos interpolation via ffmpeg (no GPU needed)
@@ -129,9 +129,11 @@ SwinIR x2 upscale, 640x360 input, Apple M4 Pro:
 
 If you want to export the TorchScript models yourself instead of downloading them:
 
+Export is a model creation/update step, not a setup step required on every Mac. The same compatible `.pt` files can be used on M4 Pro and M5 Max with a compatible libtorch runtime. Models exported by this script on MPS embed MPS device information; portability to CPU-only environments is not guaranteed.
+
 1. Install Python dependencies:
    ```bash
-   pip install torch==2.13.0 timm
+   python -m pip install torch==2.13.0 torchvision==0.28.0 timm
    ```
 
 2. Download SwinIR pretrained weights from the [official repository](https://github.com/JingyunLiang/SwinIR/releases):
@@ -144,6 +146,14 @@ If you want to export the TorchScript models yourself instead of downloading the
    ```
 
    This generates `weights/swinir_real_x2_traced.pt` and `weights/swinir_real_x4_traced.pt`.
+
+The exporter checks FP32 output and BF16 inference after loading the saved model at 128x128 and 256x256. Existing models are backed up as `*_traced.backup.pt` before replacement. Both precisions use the same `.pt` file. Older models may contain a Float32 attention mask that causes `Expected arguments of same type but got Float and BFloat16` with `--bf16`; rebuild those models with the updated exporter.
+
+If you already have the `.pt` models but not the original `.pth` weights, reuse their learned weights:
+
+```bash
+python scripts/export_torchscript.py --from-torchscript
+```
 
 ## How It Works
 

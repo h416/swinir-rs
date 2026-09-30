@@ -131,6 +131,10 @@ class WindowAttention(nn.Module):
         attn = attn + relative_position_bias.unsqueeze(0)
 
         if mask is not None:
+            # Keep the traced graph compatible with FP32 and BF16 inputs.
+            # Dynamic masks are created in FP32; adding one to BF16 attention
+            # would promote attention to FP32 and break the later matmul with v.
+            mask = mask.type_as(attn)
             nW = mask.shape[0]
             attn = attn.view(B_ // nW, nW, self.num_heads, N, N) + mask.unsqueeze(1).unsqueeze(0)
             attn = attn.view(-1, self.num_heads, N, N)
