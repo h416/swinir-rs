@@ -10,9 +10,9 @@ unsafe extern "C" {
 }
 
 /// Get raw C++ Module pointer from CModule
-/// SAFETY: In tch 0.26.0, CModule contains a single *mut CModule_ field.
+/// SAFETY: In tch 0.27.0, CModule contains a single *mut CModule_ field.
 /// This relies on a private layout; recheck it when updating tch.
-/// tch version is pinned to =0.26.0 in Cargo.toml.
+/// tch version is pinned to =0.27.0 in Cargo.toml.
 fn cmodule_raw_ptr(model: &CModule) -> *mut std::ffi::c_void {
     unsafe { *(model as *const CModule as *const *mut std::ffi::c_void) }
 }
@@ -25,19 +25,23 @@ fn cmodule_to_device(model: &CModule, device: Device) {
         Device::Cuda(n) => n as i32,
         _ => -1,
     };
-    unsafe { atm_to_device(cmodule_raw_ptr(model), device_int); }
+    unsafe {
+        atm_to_device(cmodule_raw_ptr(model), device_int);
+    }
 }
 
 /// Convert CModule parameters/buffers to the specified dtype
 fn cmodule_to_dtype(model: &CModule, kind: Kind) {
     let dtype_int: i32 = match kind {
-        Kind::Half => 5,        // at::ScalarType::Half
-        Kind::BFloat16 => 15,   // at::ScalarType::BFloat16
-        Kind::Float => 6,       // at::ScalarType::Float
-        Kind::Double => 7,      // at::ScalarType::Double
+        Kind::Half => 5,      // at::ScalarType::Half
+        Kind::BFloat16 => 15, // at::ScalarType::BFloat16
+        Kind::Float => 6,     // at::ScalarType::Float
+        Kind::Double => 7,    // at::ScalarType::Double
         _ => return,
     };
-    unsafe { atm_to_dtype(cmodule_raw_ptr(model), dtype_int); }
+    unsafe {
+        atm_to_dtype(cmodule_raw_ptr(model), dtype_int);
+    }
 }
 
 const OVERLAP: u32 = 16;
@@ -60,19 +64,32 @@ pub struct SwinIRModel {
 }
 
 impl SwinIRModel {
-    pub fn new(model_path: &Path, scale: u32, tile_size: Option<u32>, profile: bool, bf16: bool) -> Result<Self> {
+    pub fn new(
+        model_path: &Path,
+        scale: u32,
+        tile_size: Option<u32>,
+        profile: bool,
+        bf16: bool,
+    ) -> Result<Self> {
         let device = if tch::utils::has_mps() {
             Device::Mps
         } else {
             Device::Cpu
         };
         let ts = tile_size.unwrap_or(0);
-        println!("  Device: {:?}, Tile: {}, BF16: {}", device,
-                 if ts > 0 { ts.to_string() } else { "off".to_string() }, bf16);
+        println!(
+            "  Device: {:?}, Tile: {}, BF16: {}",
+            device,
+            if ts > 0 {
+                ts.to_string()
+            } else {
+                "off".to_string()
+            },
+            bf16
+        );
 
         // Load on CPU, then optionally convert to BF16, then move to device
-        let model = CModule::load(model_path)
-            .context("Failed to load TorchScript model")?;
+        let model = CModule::load(model_path).context("Failed to load TorchScript model")?;
         if bf16 {
             cmodule_to_dtype(&model, Kind::BFloat16);
         }
@@ -82,7 +99,11 @@ impl SwinIRModel {
 
         let tile_buf_size = if ts > 0 { (3 * ts * ts) as usize } else { 0 };
         let out_tile_size = ts * scale;
-        let data_buf_size = if ts > 0 { (3 * out_tile_size * out_tile_size) as usize } else { 0 };
+        let data_buf_size = if ts > 0 {
+            (3 * out_tile_size * out_tile_size) as usize
+        } else {
+            0
+        };
 
         Ok(Self {
             model,
@@ -115,7 +136,11 @@ impl SwinIRModel {
         let scale = self.scale;
 
         let input = rgb_to_tensor(img, &self.device);
-        let input = if self.bf16 { input.to_kind(Kind::BFloat16) } else { input };
+        let input = if self.bf16 {
+            input.to_kind(Kind::BFloat16)
+        } else {
+            input
+        };
         let output = no_grad(|| self.model.forward_ts(&[input]))?;
 
         tensor_to_rgb(&output, w * scale, h * scale)
@@ -168,9 +193,12 @@ impl SwinIRModel {
                 t_extract += t0.elapsed();
 
                 let t0 = Instant::now();
-                let input = Tensor::from_slice(&self.tile_buf)
-                    .reshape([1, 3, ts, ts]);
-                let input = if self.bf16 { input.to_kind(Kind::BFloat16) } else { input };
+                let input = Tensor::from_slice(&self.tile_buf).reshape([1, 3, ts, ts]);
+                let input = if self.bf16 {
+                    input.to_kind(Kind::BFloat16)
+                } else {
+                    input
+                };
                 let input = input.to_device(self.device);
                 t_cpu_to_gpu += t0.elapsed();
 
@@ -180,7 +208,9 @@ impl SwinIRModel {
 
                 let t0 = Instant::now();
                 let output = output.to_device(Device::Cpu).to_kind(Kind::Float);
-                output.flatten(0, -1).copy_data(&mut self.data_buf, data_numel);
+                output
+                    .flatten(0, -1)
+                    .copy_data(&mut self.data_buf, data_numel);
                 t_gpu_to_cpu += t0.elapsed();
 
                 let t0 = Instant::now();
@@ -207,7 +237,8 @@ impl SwinIRModel {
 
                         self.accum_r[dst_idx] += self.data_buf[src_idx] * w_val;
                         self.accum_g[dst_idx] += self.data_buf[out_tile_pixels + src_idx] * w_val;
-                        self.accum_b[dst_idx] += self.data_buf[2 * out_tile_pixels + src_idx] * w_val;
+                        self.accum_b[dst_idx] +=
+                            self.data_buf[2 * out_tile_pixels + src_idx] * w_val;
                         self.weight_sum[dst_idx] += w_val;
                     }
                 }
@@ -219,15 +250,42 @@ impl SwinIRModel {
         if is_first_frame {
             let total = t_extract + t_cpu_to_gpu + t_inference + t_gpu_to_cpu + t_blend;
             let pct = |d: Duration| {
-                if total.is_zero() { 0.0 } else { d.as_secs_f64() / total.as_secs_f64() * 100.0 }
+                if total.is_zero() {
+                    0.0
+                } else {
+                    d.as_secs_f64() / total.as_secs_f64() * 100.0
+                }
             };
             let tiles_count = tiles_y.len() * tiles_x.len();
-            eprintln!("  [profile] First frame tiling breakdown ({} tiles):", tiles_count);
-            eprintln!("    extract_tile_reflect : {:>8.1?} ({:>5.1}%)", t_extract, pct(t_extract));
-            eprintln!("    CPU→GPU transfer     : {:>8.1?} ({:>5.1}%)", t_cpu_to_gpu, pct(t_cpu_to_gpu));
-            eprintln!("    GPU inference         : {:>8.1?} ({:>5.1}%)", t_inference, pct(t_inference));
-            eprintln!("    GPU→CPU transfer     : {:>8.1?} ({:>5.1}%)", t_gpu_to_cpu, pct(t_gpu_to_cpu));
-            eprintln!("    blend write           : {:>8.1?} ({:>5.1}%)", t_blend, pct(t_blend));
+            eprintln!(
+                "  [profile] First frame tiling breakdown ({} tiles):",
+                tiles_count
+            );
+            eprintln!(
+                "    extract_tile_reflect : {:>8.1?} ({:>5.1}%)",
+                t_extract,
+                pct(t_extract)
+            );
+            eprintln!(
+                "    CPU→GPU transfer     : {:>8.1?} ({:>5.1}%)",
+                t_cpu_to_gpu,
+                pct(t_cpu_to_gpu)
+            );
+            eprintln!(
+                "    GPU inference         : {:>8.1?} ({:>5.1}%)",
+                t_inference,
+                pct(t_inference)
+            );
+            eprintln!(
+                "    GPU→CPU transfer     : {:>8.1?} ({:>5.1}%)",
+                t_gpu_to_cpu,
+                pct(t_gpu_to_cpu)
+            );
+            eprintln!(
+                "    blend write           : {:>8.1?} ({:>5.1}%)",
+                t_blend,
+                pct(t_blend)
+            );
             eprintln!("    total                 : {:>8.1?}", total);
             self.profile_logged = true;
         }
@@ -427,8 +485,14 @@ mod tests {
         for i in 0..overlap {
             let left = blend_weight(i, tile_size, overlap);
             let right = blend_weight(tile_size - 1 - i, tile_size, overlap);
-            assert!((left - right).abs() < 1e-6,
-                "pos {} vs {} should be symmetric: {} vs {}", i, tile_size - 1 - i, left, right);
+            assert!(
+                (left - right).abs() < 1e-6,
+                "pos {} vs {} should be symmetric: {} vs {}",
+                i,
+                tile_size - 1 - i,
+                left,
+                right
+            );
         }
     }
 

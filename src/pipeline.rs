@@ -30,12 +30,15 @@ fn resolve_model_path(model_override: Option<&Path>, factor: u32) -> Result<Path
         exe_dir.join("../../weights"),
         exe_dir.join("../../../weights"),
     ];
-    let model_path = candidates.iter()
+    let model_path = candidates
+        .iter()
         .map(|c| c.join(format!("swinir_real_x{}_traced.pt", factor)))
         .find(|p| p.exists())
         .unwrap_or_else(|| {
             // Final fallback: CARGO_MANIFEST_DIR (for development)
-            Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
                 .join("weights")
                 .join(format!("swinir_real_x{}_traced.pt", factor))
         });
@@ -49,23 +52,39 @@ fn resolve_model_path(model_override: Option<&Path>, factor: u32) -> Result<Path
     Ok(model_path)
 }
 
-pub fn swinir_image_scale(input: &Path, output: &Path, factor: u32, model_override: Option<&Path>, tile_size: Option<u32>, profile: bool, bf16: bool) -> Result<()> {
+pub fn swinir_image_scale(
+    input: &Path,
+    output: &Path,
+    factor: u32,
+    model_override: Option<&Path>,
+    tile_size: Option<u32>,
+    profile: bool,
+    bf16: bool,
+) -> Result<()> {
     if factor != 2 && factor != 4 {
-        anyhow::bail!("SwinIR does not support x{}. Only x2/x4 are supported.", factor);
+        anyhow::bail!(
+            "SwinIR does not support x{}. Only x2/x4 are supported.",
+            factor
+        );
     }
 
     let precision = if bf16 { "BF16" } else { "FP32" };
     println!(
         "SwinIR x{} {}: {} -> {}",
-        factor, precision,
-        input.display(), output.display()
+        factor,
+        precision,
+        input.display(),
+        output.display()
     );
 
     let model_path = resolve_model_path(model_override, factor)?;
 
     if let Some(ts) = tile_size {
         if ts != 0 && ts % 8 != 0 {
-            anyhow::bail!("Tile size must be 0 (no tiling) or a multiple of 8, got {}", ts);
+            anyhow::bail!(
+                "Tile size must be 0 (no tiling) or a multiple of 8, got {}",
+                ts
+            );
         }
     }
 
@@ -82,29 +101,47 @@ pub fn swinir_image_scale(input: &Path, output: &Path, factor: u32, model_overri
     let elapsed = start.elapsed();
     println!("Upscaling done ({:.2}s)", elapsed.as_secs_f64());
 
-    upscaled.save(output)
+    upscaled
+        .save(output)
         .with_context(|| format!("Failed to save image: {}", output.display()))?;
 
     println!("Done: {}", output.display());
     Ok(())
 }
 
-pub fn swinir_scale(input: &Path, output: &Path, factor: u32, crf: u32, model_override: Option<&Path>, tile_size: Option<u32>, profile: bool, bf16: bool) -> Result<()> {
+pub fn swinir_scale(
+    input: &Path,
+    output: &Path,
+    factor: u32,
+    crf: u32,
+    model_override: Option<&Path>,
+    tile_size: Option<u32>,
+    profile: bool,
+    bf16: bool,
+) -> Result<()> {
     if factor != 2 && factor != 4 {
-        anyhow::bail!("SwinIR does not support x{}. Only x2/x4 are supported.", factor);
+        anyhow::bail!(
+            "SwinIR does not support x{}. Only x2/x4 are supported.",
+            factor
+        );
     }
 
     let info = ffmpeg::get_video_info(input)?;
     let precision = if bf16 { "BF16" } else { "FP32" };
     println!(
         "SwinIR x{} crf={} {}: {} -> {}",
-        factor, crf, precision,
-        input.display(), output.display()
+        factor,
+        crf,
+        precision,
+        input.display(),
+        output.display()
     );
     println!(
         "  {}x{} -> {}x{}, FPS: {}, Frames: {}, Audio: {}",
-        info.width, info.height,
-        info.width * factor, info.height * factor,
+        info.width,
+        info.height,
+        info.width * factor,
+        info.height * factor,
         info.fps,
         info.nb_frames,
         if info.has_audio { "yes" } else { "no" }
@@ -114,7 +151,10 @@ pub fn swinir_scale(input: &Path, output: &Path, factor: u32, crf: u32, model_ov
 
     if let Some(ts) = tile_size {
         if ts != 0 && ts % 8 != 0 {
-            anyhow::bail!("Tile size must be 0 (no tiling) or a multiple of 8, got {}", ts);
+            anyhow::bail!(
+                "Tile size must be 0 (no tiling) or a multiple of 8, got {}",
+                ts
+            );
         }
     }
 
@@ -153,9 +193,22 @@ pub fn swinir_scale(input: &Path, output: &Path, factor: u32, crf: u32, model_ov
     // Start encoder: upscaled frames are piped directly to ffmpeg (no temp files)
     let out_width = info.width * factor;
     let out_height = info.height * factor;
-    println!("Encoding: {}x{} -> {}x{}", info.width, info.height, out_width, out_height);
-    let mut encoder = ffmpeg::start_encoder(out_width, out_height, &info.fps, crf, audio_path.as_deref(), output)?;
-    let mut encoder_stdin = encoder.stdin.take().context("Failed to get encoder stdin")?;
+    println!(
+        "Encoding: {}x{} -> {}x{}",
+        info.width, info.height, out_width, out_height
+    );
+    let mut encoder = ffmpeg::start_encoder(
+        out_width,
+        out_height,
+        &info.fps,
+        crf,
+        audio_path.as_deref(),
+        output,
+    )?;
+    let mut encoder_stdin = encoder
+        .stdin
+        .take()
+        .context("Failed to get encoder stdin")?;
 
     // Upscale frames and pipe directly to encoder
     let upscale_start = Instant::now();
@@ -166,7 +219,8 @@ pub fn swinir_scale(input: &Path, output: &Path, factor: u32, crf: u32, model_ov
 
         let upscaled = model.upscale(&img)?;
 
-        encoder_stdin.write_all(upscaled.as_raw())
+        encoder_stdin
+            .write_all(upscaled.as_raw())
             .context("Failed to write frame to encoder")?;
 
         // Delete original frame to free disk space
@@ -175,7 +229,9 @@ pub fn swinir_scale(input: &Path, output: &Path, factor: u32, crf: u32, model_ov
     let total_elapsed = upscale_start.elapsed();
     println!(
         "Upscaling: {}/{} done ({:.1}s, avg {:.2}s/frame)",
-        total, total, total_elapsed.as_secs_f64(),
+        total,
+        total,
+        total_elapsed.as_secs_f64(),
         total_elapsed.as_secs_f64() / total as f64,
     );
 

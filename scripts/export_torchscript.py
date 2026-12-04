@@ -5,7 +5,7 @@ Usage: python scripts/export_torchscript.py
 Output: weights/swinir_real_x{2,4}_traced.pt
 
 Prerequisites:
-  - pip install torch==2.13.0 timm
+  - pip install torch==2.15.0 torchvision==0.29.2 timm
   - Download pretrained weights to weights/ directory (see README.md)
 """
 

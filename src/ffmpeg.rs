@@ -37,11 +37,14 @@ pub fn get_video_info(input: &Path) -> Result<VideoInfo> {
         .context("Failed to run ffprobe")?;
 
     if !output.status.success() {
-        bail!("ffprobe failed: {}", String::from_utf8_lossy(&output.stderr));
+        bail!(
+            "ffprobe failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
-    let data: ProbeOutput = serde_json::from_slice(&output.stdout)
-        .context("Failed to parse ffprobe output")?;
+    let data: ProbeOutput =
+        serde_json::from_slice(&output.stdout).context("Failed to parse ffprobe output")?;
 
     let mut info = VideoInfo {
         fps: "30/1".to_string(),
@@ -81,19 +84,37 @@ pub fn get_video_info(input: &Path) -> Result<VideoInfo> {
     Ok(info)
 }
 
-pub fn ffmpeg_scale(input: &Path, output: &Path, factor: u32, algorithm: &str, crf: u32) -> Result<()> {
+pub fn ffmpeg_scale(
+    input: &Path,
+    output: &Path,
+    factor: u32,
+    algorithm: &str,
+    crf: u32,
+) -> Result<()> {
     let info = get_video_info(input)?;
     let vf = format!("scale=iw*{}:ih*{}:flags={}", factor, factor, algorithm);
 
-    println!("ffmpeg {} x{} crf={}: {} -> {}",
-        algorithm, factor, crf,
-        input.display(), output.display());
+    println!(
+        "ffmpeg {} x{} crf={}: {} -> {}",
+        algorithm,
+        factor,
+        crf,
+        input.display(),
+        output.display()
+    );
 
     let result = Command::new(FFMPEG)
         .args(["-y", "-i"])
         .arg(input)
         .args(["-vf", &vf, "-r", &info.fps])
-        .args(["-c:v", "libx264", "-preset", "medium", "-crf", &crf.to_string()])
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            &crf.to_string(),
+        ])
         .args(["-c:a", "copy"])
         .arg(output)
         .output()
@@ -112,12 +133,13 @@ pub fn extract_frames(input: &Path, frames_dir: &Path, fps: &str) -> Result<()> 
     #[cfg(target_os = "macos")]
     cmd.args(["-hwaccel", "videotoolbox"]);
     cmd.arg("-i").arg(input).args(["-r", fps]).arg(&pattern);
-    let output = cmd
-        .output()
-        .context("Failed to extract frames")?;
+    let output = cmd.output().context("Failed to extract frames")?;
 
     if !output.status.success() {
-        bail!("Frame extraction error: {}", String::from_utf8_lossy(&output.stderr));
+        bail!(
+            "Frame extraction error: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
     Ok(())
 }
@@ -132,7 +154,10 @@ pub fn extract_audio(input: &Path, audio_path: &Path) -> Result<()> {
         .context("Failed to extract audio")?;
 
     if !output.status.success() {
-        bail!("Audio extraction error: {}", String::from_utf8_lossy(&output.stderr));
+        bail!(
+            "Audio extraction error: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
     Ok(())
 }
@@ -149,19 +174,33 @@ pub fn start_encoder(
 ) -> Result<std::process::Child> {
     let video_size = format!("{}x{}", width, height);
     let mut cmd = Command::new(FFMPEG);
-    cmd.args(["-y",
-              "-f", "rawvideo",
-              "-pixel_format", "rgb24",
-              "-video_size", &video_size,
-              "-framerate", fps,
-              "-i", "pipe:0"]);
+    cmd.args([
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        &video_size,
+        "-framerate",
+        fps,
+        "-i",
+        "pipe:0",
+    ]);
 
     if let Some(audio) = audio_path {
         cmd.args(["-i".as_ref(), audio.as_os_str()]);
     }
 
-    cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", &crf.to_string()])
-       .args(["-pix_fmt", "yuv420p"]);
+    cmd.args([
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        &crf.to_string(),
+    ])
+    .args(["-pix_fmt", "yuv420p"]);
 
     if audio_path.is_some() {
         cmd.args(["-c:a", "copy", "-shortest"]);

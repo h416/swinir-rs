@@ -55,11 +55,28 @@ fn main() -> Result<()> {
         if cli.algorithm != "swinir" {
             anyhow::bail!("PNG image upscaling only supports swinir algorithm");
         }
-        pipeline::swinir_image_scale(&cli.input, &cli.output, factor, cli.model.as_deref(), Some(cli.tile_size), cli.profile, cli.bf16)?;
+        pipeline::swinir_image_scale(
+            &cli.input,
+            &cli.output,
+            factor,
+            cli.model.as_deref(),
+            Some(cli.tile_size),
+            cli.profile,
+            cli.bf16,
+        )?;
     } else if FFMPEG_ALGORITHMS.contains(&cli.algorithm.as_str()) {
         ffmpeg::ffmpeg_scale(&cli.input, &cli.output, factor, &cli.algorithm, cli.crf)?;
     } else if cli.algorithm == "swinir" {
-        pipeline::swinir_scale(&cli.input, &cli.output, factor, cli.crf, cli.model.as_deref(), Some(cli.tile_size), cli.profile, cli.bf16)?;
+        pipeline::swinir_scale(
+            &cli.input,
+            &cli.output,
+            factor,
+            cli.crf,
+            cli.model.as_deref(),
+            Some(cli.tile_size),
+            cli.profile,
+            cli.bf16,
+        )?;
     } else {
         anyhow::bail!(
             "Unsupported algorithm: {} (bicubic, lanczos, spline, swinir)",

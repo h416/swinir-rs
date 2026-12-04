@@ -33,7 +33,9 @@ fn find_libtorch_lib_dir() -> PathBuf {
         }
     }
 
-    panic!("Could not find libtorch lib directory. Set LIBTORCH or enable download-libtorch feature.");
+    panic!(
+        "Could not find libtorch lib directory. Set LIBTORCH or enable download-libtorch feature."
+    );
 }
 
 fn main() {
@@ -62,15 +64,22 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/lib");
-        // Cargo places test executables in <profile>/deps/.
+        // Older Cargo places test executables in <profile>/deps/.
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../lib");
+        // Newer Cargo places them in <profile>/build/<crate>/<hash>/out/.
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../../../../lib");
     }
 
     // Copy dylibs to lib/ next to the binary
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    // OUT_DIR = target/<profile>/build/<crate>/out
-    // ancestors: out -> <crate> -> build -> <profile>
-    let target_profile_dir = out_dir.ancestors().nth(3).unwrap();
+    // OUT_DIR is target/<profile>/build/<crate>-<hash>/out (older Cargo)
+    // or target/<profile>/build/<crate>/<hash>/out (newer Cargo).
+    // The profile directory is the parent of the nearest `build` ancestor.
+    let target_profile_dir = out_dir
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "build"))
+        .and_then(|p| p.parent())
+        .expect("OUT_DIR is not under <profile>/build/");
     let target_lib_dir = target_profile_dir.join("lib");
     std::fs::create_dir_all(&target_lib_dir).ok();
 
