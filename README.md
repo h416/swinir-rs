@@ -1,12 +1,13 @@
 # swinir-rs
 
-AI video/image upscaling on Apple Silicon using [SwinIR](https://github.com/JingyunLiang/SwinIR) (Swin Transformer for Image Restoration). Powered by TorchScript and [tch-rs](https://github.com/LaurentMazare/tch-rs) with MPS GPU acceleration.
+AI video/image upscaling on Apple Silicon using [SwinIR](https://github.com/JingyunLiang/SwinIR) (Swin Transformer for Image Restoration) or [ESC-Real](https://github.com/dslisleedh/ESC) (ICCV 2025). Powered by TorchScript and [tch-rs](https://github.com/LaurentMazare/tch-rs) with MPS GPU acceleration.
 
 ## Features
 
 - **SwinIR super-resolution** -- x2 and x4 upscaling for real-world video and PNG images
+- **ESC-Real super-resolution** -- a lighter real-world model, about 1.4-1.5x faster than SwinIR on MPS with comparable quality (x4 model; x2 output is downscaled on the GPU)
 - **MPS GPU acceleration** -- runs on Apple Silicon GPU via Metal Performance Shaders
-- **BFloat16 inference** -- optional BF16 mode with compatible TorchScript models; performance depends on the model and hardware
+- **BFloat16 / Float16 inference** -- optional BF16 or FP16 mode with compatible TorchScript models; performance depends on the model and hardware
 - **Tiled processing** -- handles large frames with configurable tile size and overlap blending
 - **ffmpeg fallback** -- bicubic, lanczos, and spline algorithms via ffmpeg (no GPU required)
 - **Self-contained binary** -- libtorch dylibs are bundled automatically; no `DYLD_LIBRARY_PATH` or venv needed
@@ -35,6 +36,8 @@ curl -L -o weights/swinir_real_x4_traced.pt https://github.com/h416/swinir-rs/re
 ```
 
 Alternatively, export models yourself (see [Model Export](#model-export) below).
+
+The ESC-Real model (`-a esc`) is exported locally from the official weights; see [ESC-Real](#esc-real).
 
 ### 2. Build
 
@@ -67,11 +70,12 @@ The build script copies dylibs to `target/release/lib/` and sets rpath. The resu
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `-a`, `--algorithm` | `swinir` | Algorithm: `swinir`, `bicubic`, `lanczos`, `spline` |
+| `-a`, `--algorithm` | `swinir` | Algorithm: `swinir`, `esc`, `bicubic`, `lanczos`, `spline` |
 | `--crf` | `18` | Output quality (0 = lossless, 51 = lowest) |
-| `-m`, `--model` | auto | Custom SwinIR model path (.pt) |
-| `--tile-size` | `256` | Tile size for SwinIR (must be multiple of 8, 0 = no tiling) |
+| `-m`, `--model` | auto | Custom TorchScript model path (.pt). Default: `weights/swinir_real_x{scale}_traced.pt` (swinir) or `weights/esc_real_x4_traced.pt` (esc) |
+| `--tile-size` | `256` | Tile size for AI models (must be multiple of 8, 0 = no tiling) |
 | `--bf16` | off | Use BFloat16 precision (requires a BF16-compatible TorchScript model) |
+| `--fp16` | off | Use Float16 precision (ESC-Real only; SwinIR overflows FP16, use `--bf16`) |
 | `--profile` | off | Print per-frame profiling breakdown |
 
 ### Tile Size
@@ -98,12 +102,16 @@ Use `--tile-size 0` to process the entire frame at once (requires more GPU memor
 # BFloat16 inference (requires a compatible model)
 ./target/release/swinir-rs input.mp4 output.mp4 x2 --bf16
 
+# ESC-Real (faster) with FP16
+./target/release/swinir-rs input.mp4 output.mp4 x2 -a esc --fp16 --tile-size 0
+
 # lanczos interpolation via ffmpeg (no GPU needed)
 ./target/release/swinir-rs input.mp4 output.mp4 x2 -a lanczos
 
-# PNG image upscale (SwinIR only)
+# PNG image upscale (SwinIR or ESC-Real)
 ./target/release/swinir-rs input.png output.png x2
 ./target/release/swinir-rs input.png output.png x4 --bf16
+./target/release/swinir-rs input.png output.png x4 -a esc --fp16
 ```
 
 ## Algorithms
@@ -114,8 +122,11 @@ Use `--tile-size 0` to process the entire frame at once (requires more GPU memor
 | `lanczos` | ffmpeg `-vf scale` | No | x2, x3, x4 |
 | `spline`  | ffmpeg `-vf scale` | No | x2, x3, x4 |
 | `swinir`  | TorchScript inference | MPS (auto) | x2, x4 |
+| `esc`     | TorchScript inference | MPS (auto) | x2, x4 (x4 model; x2 by 2x2 average downscale) |
 
-SwinIR automatically uses MPS GPU when available, falling back to CPU otherwise.
+AI models automatically use the MPS GPU when available, falling back to CPU otherwise.
+
+The model's native scale is detected at load time. When it is a multiple of the requested scale (e.g. a x4 model with `x2`), the output is average-pooled on the GPU before blending.
 
 ## Performance
 
@@ -124,6 +135,18 @@ SwinIR x2 upscale, 640x360 input, Apple M4 Pro:
 | Method | Speed |
 |--------|-------|
 | MPS (GPU) | ~5.2 s/frame |
+
+640x360 input, Apple M5 Max, steady-state per frame (model loading excluded):
+
+| Model | Scale | Precision | Tile | Speed |
+|-------|-------|-----------|------|-------|
+| SwinIR | x2 | FP32 | 360 | 4.60 s/frame |
+| SwinIR | x2 | BF16 | 360 | 2.64 s/frame |
+| SwinIR | x4 | BF16 | 360 | 2.79 s/frame |
+| ESC-Real | x4 | BF16 | 360 | 1.94 s/frame |
+| ESC-Real | x4 | FP16 | 360 | 1.90 s/frame |
+| ESC-Real | x2 | FP16 | 360 | 1.94 s/frame |
+| ESC-Real | x2 | FP16 | 0 (whole frame) | 1.74 s/frame |
 
 ## Model Export
 
@@ -155,17 +178,33 @@ If you already have the `.pt` models but not the original `.pth` weights, reuse 
 python scripts/export_torchscript.py --from-torchscript
 ```
 
+### ESC-Real
+
+[ESC](https://github.com/dslisleedh/ESC) (Emulating Self-attention with Convolution, ICCV 2025, MIT License) replaces most self-attention with convolutions. `scripts/network_esc_real.py` is an inference-only port of `ESCReal` without einops/basicsr, using explicit matmul attention with the exact relative position bias (faster than SDPA on MPS; the official FlexAttention/FlashBias paths are CUDA-only).
+
+1. Download `ESC_Real_X4_GAN.pth` (or `ESC_Real_X4_MSE.pth` for higher fidelity) from the [ESC releases](https://github.com/dslisleedh/ESC/releases/tag/1.0.0) into `weights/`:
+   ```bash
+   curl -L -o weights/ESC_Real_X4_GAN.pth https://github.com/dslisleedh/ESC/releases/download/1.0.0/ESC_Real_X4_GAN.pth
+   ```
+
+2. Export (only PyTorch is required):
+   ```bash
+   python scripts/export_esc_torchscript.py
+   ```
+
+   This generates `weights/esc_real_x4_traced.pt` (about 10 MB) and checks FP32 output at several sizes (including sizes that are not multiples of the 32px attention window) and BF16/FP16 inference after loading the saved model.
+
 ## How It Works
 
 ### Video (MP4)
 1. Extract video frames as PNG using ffmpeg (with VideoToolbox hardware decoding)
-2. Upscale each frame through the SwinIR TorchScript model on MPS GPU
+2. Upscale each frame through the TorchScript model (SwinIR or ESC-Real) on MPS GPU
 3. Extract audio from the original video
 4. Recombine upscaled frames + audio into the output MP4
 
 ### Image (PNG)
 1. Load the PNG image
-2. Upscale through the SwinIR TorchScript model on MPS GPU
+2. Upscale through the TorchScript model (SwinIR or ESC-Real) on MPS GPU
 3. Save the upscaled image directly
 
 For large frames/images, the tiled processing mode splits into overlapping tiles, processes them individually, and blends the results using linear weighting in the overlap regions.
@@ -177,5 +216,6 @@ Apache-2.0
 ## Acknowledgments
 
 - [SwinIR](https://github.com/JingyunLiang/SwinIR) by Liang et al. -- the original SwinIR model and pretrained weights
+- [ESC](https://github.com/dslisleedh/ESC) by Lee et al. (MIT License) -- the ESC-Real model and pretrained weights; `scripts/network_esc_real.py` is adapted from it
 - [tch-rs](https://github.com/LaurentMazare/tch-rs) -- Rust bindings for PyTorch/libtorch
 - [Claude Code](https://claude.ai/code) -- AI coding assistant used in development

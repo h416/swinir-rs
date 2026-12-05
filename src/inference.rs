@@ -7,6 +7,17 @@ use tch::{CModule, Device, Kind, Tensor, no_grad};
 unsafe extern "C" {
     fn atm_to_device(m: *mut std::ffi::c_void, device: std::ffi::c_int);
     fn atm_to_dtype(m: *mut std::ffi::c_void, dtype: std::ffi::c_int);
+    fn atm_mps_synchronize();
+}
+
+/// Wait for queued GPU work to finish. MPS kernels run asynchronously, so
+/// timings taken without this only measure the time to enqueue work.
+fn device_synchronize(device: Device) {
+    if device == Device::Mps {
+        unsafe {
+            atm_mps_synchronize();
+        }
+    }
 }
 
 /// Get raw C++ Module pointer from CModule
@@ -46,14 +57,73 @@ fn cmodule_to_dtype(model: &CModule, kind: Kind) {
 
 const OVERLAP: u32 = 16;
 
-pub struct SwinIRModel {
+/// Side length of the dummy input used to detect a model's native scale.
+const PROBE_SIZE: i64 = 64;
+
+/// Inference precision
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Precision {
+    Fp32,
+    Bf16,
+    Fp16,
+}
+
+impl Precision {
+    pub fn from_flags(bf16: bool, fp16: bool) -> Self {
+        match (bf16, fp16) {
+            (_, true) => Precision::Fp16,
+            (true, false) => Precision::Bf16,
+            (false, false) => Precision::Fp32,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Precision::Fp32 => "FP32",
+            Precision::Bf16 => "BF16",
+            Precision::Fp16 => "FP16",
+        }
+    }
+
+    fn kind(self) -> Kind {
+        match self {
+            Precision::Fp32 => Kind::Float,
+            Precision::Bf16 => Kind::BFloat16,
+            Precision::Fp16 => Kind::Half,
+        }
+    }
+}
+
+fn all_finite(t: &Tensor) -> bool {
+    t.isfinite().all().to_kind(Kind::Int64).int64_value(&[]) != 0
+}
+
+/// Downscale factor applied to the model output so that a model trained at
+/// `model_scale` can produce `scale` (e.g. a x4 model used for x2 output).
+fn downscale_factor(model_scale: u32, scale: u32) -> Result<u32> {
+    if model_scale < scale || !model_scale.is_multiple_of(scale) {
+        anyhow::bail!(
+            "Model upscales x{} and cannot produce x{} output (requires a model scale that is a multiple of x{})",
+            model_scale,
+            scale,
+            scale
+        );
+    }
+    Ok(model_scale / scale)
+}
+
+/// TorchScript super-resolution model (SwinIR, ESC-Real, ...) with tiled inference.
+pub struct Upscaler {
     model: CModule,
     device: Device,
+    /// Output scale factor
     scale: u32,
+    /// Output of the model is average-pooled by this factor (1 = no downscale)
+    downscale: u32,
     tile_size: u32,
     profile: bool,
     profile_logged: bool,
-    bf16: bool,
+    precision: Precision,
     // Reusable buffers for tiled upscaling (allocated once, reused across frames)
     tile_buf: Vec<f32>,
     data_buf: Vec<f32>,
@@ -63,13 +133,13 @@ pub struct SwinIRModel {
     weight_sum: Vec<f32>,
 }
 
-impl SwinIRModel {
+impl Upscaler {
     pub fn new(
         model_path: &Path,
         scale: u32,
         tile_size: Option<u32>,
         profile: bool,
-        bf16: bool,
+        precision: Precision,
     ) -> Result<Self> {
         let device = if tch::utils::has_mps() {
             Device::Mps
@@ -78,23 +148,48 @@ impl SwinIRModel {
         };
         let ts = tile_size.unwrap_or(0);
         println!(
-            "  Device: {:?}, Tile: {}, BF16: {}",
+            "  Device: {:?}, Tile: {}, Precision: {}",
             device,
             if ts > 0 {
                 ts.to_string()
             } else {
                 "off".to_string()
             },
-            bf16
+            precision.label()
         );
 
-        // Load on CPU, then optionally convert to BF16, then move to device
+        // Load on CPU, then optionally convert precision, then move to device
         let model = CModule::load(model_path).context("Failed to load TorchScript model")?;
-        if bf16 {
-            cmodule_to_dtype(&model, Kind::BFloat16);
+        if precision != Precision::Fp32 {
+            cmodule_to_dtype(&model, precision.kind());
         }
         if device != Device::Cpu {
             cmodule_to_device(&model, device);
+        }
+
+        // Detect the model's native scale with a small dummy input
+        // (this also warms up the device kernels).
+        let probe = Tensor::zeros([1, 3, PROBE_SIZE, PROBE_SIZE], (precision.kind(), device));
+        let probe_out = no_grad(|| model.forward_ts(&[probe]))
+            .context("Failed to run the model on a test input")?;
+        let out_size = probe_out.size();
+        if out_size.len() != 4 || out_size[2] % PROBE_SIZE != 0 || out_size[2] != out_size[3] {
+            anyhow::bail!(
+                "Unexpected model output shape {:?} for input [1, 3, {}, {}]",
+                out_size,
+                PROBE_SIZE,
+                PROBE_SIZE
+            );
+        }
+        let model_scale = (out_size[2] / PROBE_SIZE) as u32;
+        let downscale = downscale_factor(model_scale, scale)?;
+        if downscale > 1 {
+            println!(
+                "  Model scale: x{}, output x{} ({}x{} average downscale)",
+                model_scale, scale, downscale, downscale
+            );
+        } else {
+            println!("  Model scale: x{}", model_scale);
         }
 
         let tile_buf_size = if ts > 0 { (3 * ts * ts) as usize } else { 0 };
@@ -109,10 +204,11 @@ impl SwinIRModel {
             model,
             device,
             scale,
+            downscale,
             tile_size: ts,
             profile,
             profile_logged: false,
-            bf16,
+            precision,
             tile_buf: vec![0.0f32; tile_buf_size],
             data_buf: vec![0.0f32; data_buf_size],
             accum_r: Vec::new(),
@@ -130,18 +226,37 @@ impl SwinIRModel {
         }
     }
 
+    /// Run the model and downscale its output to the requested scale if needed
+    fn forward(&self, input: Tensor) -> Result<Tensor> {
+        let output = no_grad(|| self.model.forward_ts(&[input]))?;
+        // FP16 has a narrow range (max 65504); stop instead of writing black frames
+        // if the model's activations overflow.
+        if self.precision == Precision::Fp16 && !all_finite(&output) {
+            anyhow::bail!(
+                "Model output contains Inf/NaN in FP16 (activation overflow). Use --bf16 or FP32 for this model."
+            );
+        }
+        if self.downscale == 1 {
+            return Ok(output);
+        }
+        let k = self.downscale as i64;
+        Ok(no_grad(|| {
+            output.avg_pool2d([k, k], [k, k], [0, 0], false, true, None::<i64>)
+        }))
+    }
+
     /// Process the entire frame in a single forward pass
     fn upscale_whole(&self, img: &RgbImage) -> Result<RgbImage> {
         let (w, h) = img.dimensions();
         let scale = self.scale;
 
         let input = rgb_to_tensor(img, &self.device);
-        let input = if self.bf16 {
-            input.to_kind(Kind::BFloat16)
+        let input = if self.precision != Precision::Fp32 {
+            input.to_kind(self.precision.kind())
         } else {
             input
         };
-        let output = no_grad(|| self.model.forward_ts(&[input]))?;
+        let output = self.forward(input)?;
 
         tensor_to_rgb(&output, w * scale, h * scale)
     }
@@ -194,16 +309,24 @@ impl SwinIRModel {
 
                 let t0 = Instant::now();
                 let input = Tensor::from_slice(&self.tile_buf).reshape([1, 3, ts, ts]);
-                let input = if self.bf16 {
-                    input.to_kind(Kind::BFloat16)
+                let input = if self.precision != Precision::Fp32 {
+                    input.to_kind(self.precision.kind())
                 } else {
                     input
                 };
                 let input = input.to_device(self.device);
+                if is_first_frame {
+                    device_synchronize(self.device);
+                }
                 t_cpu_to_gpu += t0.elapsed();
 
                 let t0 = Instant::now();
-                let output = no_grad(|| self.model.forward_ts(&[input]))?;
+                let output = self.forward(input)?;
+                if is_first_frame {
+                    // Include the GPU compute time in "inference" rather than
+                    // in the following transfer, which would otherwise wait for it.
+                    device_synchronize(self.device);
+                }
                 t_inference += t0.elapsed();
 
                 let t0 = Instant::now();
@@ -429,6 +552,30 @@ fn to_u8(v: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_downscale_factor_same_scale() {
+        assert_eq!(downscale_factor(2, 2).unwrap(), 1);
+        assert_eq!(downscale_factor(4, 4).unwrap(), 1);
+    }
+
+    #[test]
+    fn test_downscale_factor_x4_model_for_x2() {
+        assert_eq!(downscale_factor(4, 2).unwrap(), 2);
+    }
+
+    #[test]
+    fn test_downscale_factor_rejects_unsupported() {
+        assert!(downscale_factor(2, 4).is_err()); // cannot upscale further
+        assert!(downscale_factor(4, 3).is_err()); // non-integer ratio
+    }
+
+    #[test]
+    fn test_precision_from_flags() {
+        assert_eq!(Precision::from_flags(false, false), Precision::Fp32);
+        assert_eq!(Precision::from_flags(true, false), Precision::Bf16);
+        assert_eq!(Precision::from_flags(false, true), Precision::Fp16);
+    }
 
     #[test]
     fn test_reflect_in_bounds() {

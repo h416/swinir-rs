@@ -39,6 +39,11 @@ fn find_libtorch_lib_dir() -> PathBuf {
 }
 
 fn main() {
+    // cc emits rerun-if-env-changed directives, which disables Cargo's default
+    // "rerun on any package file change"; track the C++ source explicitly.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=csrc/mps_helper.cpp");
+
     let libtorch_lib_dir = find_libtorch_lib_dir();
     let libtorch = libtorch_lib_dir.parent().unwrap().to_path_buf();
 

@@ -4,20 +4,61 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::ffmpeg;
-use crate::inference::SwinIRModel;
+use crate::inference::{Precision, Upscaler};
+
+/// Super-resolution model family
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelKind {
+    SwinIR,
+    /// ESC-Real (x4 only; x2 output is produced by downscaling the x4 output)
+    Esc,
+}
+
+impl ModelKind {
+    pub fn from_algorithm(name: &str) -> Option<Self> {
+        match name {
+            "swinir" => Some(ModelKind::SwinIR),
+            "esc" => Some(ModelKind::Esc),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            ModelKind::SwinIR => "SwinIR",
+            ModelKind::Esc => "ESC-Real",
+        }
+    }
+
+    fn default_model_file(self, factor: u32) -> String {
+        match self {
+            ModelKind::SwinIR => format!("swinir_real_x{}_traced.pt", factor),
+            ModelKind::Esc => "esc_real_x4_traced.pt".to_string(),
+        }
+    }
+
+    fn export_script(self) -> &'static str {
+        match self {
+            ModelKind::SwinIR => "scripts/export_torchscript.py",
+            ModelKind::Esc => "scripts/export_esc_torchscript.py",
+        }
+    }
+}
 
 /// Resolve the TorchScript model path from an optional override or default search paths.
-fn resolve_model_path(model_override: Option<&Path>, factor: u32) -> Result<PathBuf> {
+fn resolve_model_path(
+    model_override: Option<&Path>,
+    kind: ModelKind,
+    factor: u32,
+) -> Result<PathBuf> {
     if let Some(p) = model_override {
         let path = p.to_path_buf();
         if !path.exists() {
-            anyhow::bail!(
-                "TorchScript model not found: {}\nPlease run export_torchscript.py first.",
-                path.display()
-            );
+            anyhow::bail!("TorchScript model not found: {}", path.display());
         }
         return Ok(path);
     }
+    let file_name = kind.default_model_file(factor);
 
     let exe_dir = std::env::current_exe()
         .context("Failed to get executable path")?
@@ -32,7 +73,7 @@ fn resolve_model_path(model_override: Option<&Path>, factor: u32) -> Result<Path
     ];
     let model_path = candidates
         .iter()
-        .map(|c| c.join(format!("swinir_real_x{}_traced.pt", factor)))
+        .map(|c| c.join(&file_name))
         .find(|p| p.exists())
         .unwrap_or_else(|| {
             // Final fallback: CARGO_MANIFEST_DIR (for development)
@@ -40,56 +81,76 @@ fn resolve_model_path(model_override: Option<&Path>, factor: u32) -> Result<Path
                 .parent()
                 .unwrap()
                 .join("weights")
-                .join(format!("swinir_real_x{}_traced.pt", factor))
+                .join(&file_name)
         });
 
     if !model_path.exists() {
         anyhow::bail!(
-            "TorchScript model not found: {}\nPlease run export_torchscript.py first.",
-            model_path.display()
+            "TorchScript model not found: {}\nPlease run {} first.",
+            model_path.display(),
+            kind.export_script()
         );
     }
     Ok(model_path)
 }
 
-pub fn swinir_image_scale(
+/// Common argument checks; returns the resolved model path.
+fn prepare_model(
+    kind: ModelKind,
+    factor: u32,
+    model_override: Option<&Path>,
+    tile_size: Option<u32>,
+    precision: Precision,
+) -> Result<PathBuf> {
+    if kind == ModelKind::SwinIR && precision == Precision::Fp16 {
+        // SwinIR-M activations reach ~2e5 in the last RSTB, beyond FP16's max (65504).
+        anyhow::bail!("SwinIR overflows in FP16 and produces black output. Use --bf16 instead.");
+    }
+    if factor != 2 && factor != 4 {
+        anyhow::bail!(
+            "{} does not support x{}. Only x2/x4 are supported.",
+            kind.label(),
+            factor
+        );
+    }
+    if let Some(ts) = tile_size
+        && ts != 0
+        && !ts.is_multiple_of(8)
+    {
+        anyhow::bail!(
+            "Tile size must be 0 (no tiling) or a multiple of 8, got {}",
+            ts
+        );
+    }
+    let model_path = resolve_model_path(model_override, kind, factor)?;
+    println!("  Model: {}", model_path.display());
+    Ok(model_path)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn model_image_scale(
+    kind: ModelKind,
     input: &Path,
     output: &Path,
     factor: u32,
     model_override: Option<&Path>,
     tile_size: Option<u32>,
     profile: bool,
-    bf16: bool,
+    precision: Precision,
 ) -> Result<()> {
-    if factor != 2 && factor != 4 {
-        anyhow::bail!(
-            "SwinIR does not support x{}. Only x2/x4 are supported.",
-            factor
-        );
-    }
-
-    let precision = if bf16 { "BF16" } else { "FP32" };
     println!(
-        "SwinIR x{} {}: {} -> {}",
+        "{} x{} {}: {} -> {}",
+        kind.label(),
         factor,
-        precision,
+        precision.label(),
         input.display(),
         output.display()
     );
 
-    let model_path = resolve_model_path(model_override, factor)?;
-
-    if let Some(ts) = tile_size {
-        if ts != 0 && ts % 8 != 0 {
-            anyhow::bail!(
-                "Tile size must be 0 (no tiling) or a multiple of 8, got {}",
-                ts
-            );
-        }
-    }
+    let model_path = prepare_model(kind, factor, model_override, tile_size, precision)?;
 
     println!("Loading model...");
-    let mut model = SwinIRModel::new(&model_path, factor, tile_size, profile, bf16)?;
+    let mut model = Upscaler::new(&model_path, factor, tile_size, profile, precision)?;
 
     let img = image::open(input)
         .with_context(|| format!("Failed to load image: {}", input.display()))?
@@ -109,7 +170,9 @@ pub fn swinir_image_scale(
     Ok(())
 }
 
-pub fn swinir_scale(
+#[allow(clippy::too_many_arguments)]
+pub fn model_video_scale(
+    kind: ModelKind,
     input: &Path,
     output: &Path,
     factor: u32,
@@ -117,22 +180,15 @@ pub fn swinir_scale(
     model_override: Option<&Path>,
     tile_size: Option<u32>,
     profile: bool,
-    bf16: bool,
+    precision: Precision,
 ) -> Result<()> {
-    if factor != 2 && factor != 4 {
-        anyhow::bail!(
-            "SwinIR does not support x{}. Only x2/x4 are supported.",
-            factor
-        );
-    }
-
     let info = ffmpeg::get_video_info(input)?;
-    let precision = if bf16 { "BF16" } else { "FP32" };
     println!(
-        "SwinIR x{} crf={} {}: {} -> {}",
+        "{} x{} crf={} {}: {} -> {}",
+        kind.label(),
         factor,
         crf,
-        precision,
+        precision.label(),
         input.display(),
         output.display()
     );
@@ -147,19 +203,10 @@ pub fn swinir_scale(
         if info.has_audio { "yes" } else { "no" }
     );
 
-    let model_path = resolve_model_path(model_override, factor)?;
-
-    if let Some(ts) = tile_size {
-        if ts != 0 && ts % 8 != 0 {
-            anyhow::bail!(
-                "Tile size must be 0 (no tiling) or a multiple of 8, got {}",
-                ts
-            );
-        }
-    }
+    let model_path = prepare_model(kind, factor, model_override, tile_size, precision)?;
 
     println!("Loading model...");
-    let mut model = SwinIRModel::new(&model_path, factor, tile_size, profile, bf16)?;
+    let mut model = Upscaler::new(&model_path, factor, tile_size, profile, precision)?;
 
     let tmpdir = tempfile::tempdir().context("Failed to create temporary directory")?;
     println!("Temporary directory: {}", tmpdir.path().display());

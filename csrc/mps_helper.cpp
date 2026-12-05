@@ -1,4 +1,5 @@
 #include <torch/torch.h>
+#include <torch/mps.h>
 #include <stdexcept>
 
 using namespace std;
@@ -35,6 +36,18 @@ static void convert_float_attrs(torch::jit::script::Module mod, at::ScalarType t
     }
     for (const auto& child : mod.named_children()) {
         convert_float_attrs(child.value, target);
+    }
+}
+
+// Wait for all queued MPS work to finish (used for accurate profiling,
+// since MPS kernels run asynchronously).
+void atm_mps_synchronize() {
+    try {
+        if (torch::mps::is_available()) {
+            torch::mps::synchronize();
+        }
+    } catch (const exception& e) {
+        torch_last_err = strdup(e.what());
     }
 }
 
