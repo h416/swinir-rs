@@ -14,7 +14,7 @@ AI video/image upscaling on Apple Silicon using [SwinIR](https://github.com/Jing
 
 ## Requirements
 
-- macOS 14 or later on Apple Silicon (M1 or later)
+- Apple Silicon Mac (tested only on M5 Max with macOS 27; libtorch 2.15 requires macOS 14 or later)
 - Rust toolchain
 - ffmpeg (`brew install ffmpeg`)
 - Python 3.10 or later + PyTorch 2.15.0 (for building and model export)
@@ -130,12 +130,6 @@ The model's native scale is detected at load time. When it is a multiple of the 
 
 ## Performance
 
-SwinIR x2 upscale, 640x360 input, Apple M4 Pro:
-
-| Method | Speed |
-|--------|-------|
-| MPS (GPU) | ~5.2 s/frame |
-
 640x360 input, Apple M5 Max, steady-state per frame (model loading excluded):
 
 | Model | Scale | Precision | Tile | Speed |
@@ -152,7 +146,7 @@ SwinIR x2 upscale, 640x360 input, Apple M4 Pro:
 
 If you want to export the TorchScript models yourself instead of downloading them:
 
-Export is a model creation/update step, not a setup step required on every Mac. The same compatible `.pt` files can be used on M4 Pro and M5 Max with a compatible libtorch runtime. Models exported by this script on MPS embed MPS device information; portability to CPU-only environments is not guaranteed.
+Export is a model creation/update step, not a setup step required on every Mac. Models exported by this script on MPS embed MPS device information; portability to CPU-only environments is not guaranteed.
 
 1. Install Python dependencies:
    ```bash
