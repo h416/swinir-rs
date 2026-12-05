@@ -149,7 +149,7 @@ The model's native scale is detected at load time. When it is a multiple of the 
 | ESC-Real | x2 | FP16 | 0 (whole frame) | 0.97 s/frame |
 | ESC-Real | x2 | BF16 | 0 (whole frame) | 0.96 s/frame |
 
-ESC-Real's window attention has 16-dim heads. On MPS, `scaled_dot_product_attention` only takes its fast path for 32/64-dim heads, so the exported model zero-pads q/k/v from 16 to 64 dims (the zeros add nothing to q·k and the extra output dims are dropped, so the result is unchanged). This makes the v0.3.1 model about 1.8x faster than v0.3.0 (1.74 → 0.97 s/frame at x2 FP16 whole frame). The v0.3.0 model file still works but runs at the old speed; re-download it from v0.3.1.
+ESC-Real's window attention has 16-dim heads. On MPS, `scaled_dot_product_attention` only takes its fast path for 32/64-dim heads (64 measured fastest: 0.93 s vs 1.01 s per 640x360 inference), so the exported model zero-pads q/k/v from 16 to 64 dims (the zeros add nothing to q·k and the extra output dims are dropped, so the result is unchanged). This makes the v0.3.1 model about 1.8x faster than v0.3.0 (1.74 → 0.97 s/frame at x2 FP16 whole frame). The v0.3.0 model file still works but runs at the old speed; re-download it from v0.3.1.
 
 ## Model Export
 
