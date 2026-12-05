@@ -23,6 +23,15 @@ impl ModelKind {
         }
     }
 
+    /// Precision used when no --fp32/--bf16/--fp16 flag is given.
+    /// SwinIR overflows in FP16, so it keeps FP32.
+    pub fn default_precision(self) -> Precision {
+        match self {
+            ModelKind::SwinIR => Precision::Fp32,
+            ModelKind::Esc => Precision::Fp16,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             ModelKind::SwinIR => "SwinIR",
@@ -65,33 +74,53 @@ fn resolve_model_path(
         .parent()
         .context("Executable parent directory not found")?
         .to_path_buf();
-    let candidates = [
-        exe_dir.join("weights"),
-        exe_dir.join("../weights"),
-        exe_dir.join("../../weights"),
-        exe_dir.join("../../../weights"),
-    ];
-    let model_path = candidates
-        .iter()
-        .map(|c| c.join(&file_name))
-        .find(|p| p.exists())
-        .unwrap_or_else(|| {
-            // Final fallback: CARGO_MANIFEST_DIR (for development)
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .unwrap()
-                .join("weights")
-                .join(&file_name)
-        });
+    let mut candidates: Vec<PathBuf> =
+        ["weights", "../weights", "../../weights", "../../../weights"]
+            .iter()
+            .map(|d| exe_dir.join(d).join(&file_name))
+            .collect();
+    // Development fallback: the project's weights/ directory (path fixed at build time)
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("weights")
+            .join(&file_name),
+    );
 
-    if !model_path.exists() {
-        anyhow::bail!(
-            "TorchScript model not found: {}\nPlease run {} first.",
-            model_path.display(),
-            kind.export_script()
-        );
+    if let Some(path) = candidates.iter().find(|p| p.exists()) {
+        return Ok(path.clone());
     }
-    Ok(model_path)
+    let mut searched: Vec<String> = Vec::new();
+    for p in &candidates {
+        let line = format!("  {}", normalize_path(p).display());
+        if !searched.contains(&line) {
+            searched.push(line);
+        }
+    }
+    anyhow::bail!(
+        "TorchScript model not found: {}\nSearched:\n{}\nDownload it from GitHub Releases (see README) \
+         into weights/, or run {}.",
+        file_name,
+        searched.join("\n"),
+        kind.export_script()
+    )
+}
+
+/// Resolve "." and ".." components lexically (the path need not exist).
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Common argument checks; returns the resolved model path.
@@ -291,4 +320,22 @@ pub fn model_video_scale(
 
     println!("Done: {}", output.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_normalize_path() {
+        assert_eq!(
+            normalize_path(Path::new("/a/b/target/release/../../weights/m.pt")),
+            PathBuf::from("/a/b/weights/m.pt")
+        );
+        assert_eq!(
+            normalize_path(Path::new("/a/./b/../c")),
+            PathBuf::from("/a/c")
+        );
+        assert_eq!(normalize_path(Path::new("../x")), PathBuf::from("../x"));
+    }
 }

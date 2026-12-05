@@ -20,27 +20,31 @@ struct Cli {
     output: PathBuf,
     /// Scale factor (x2, x3, x4)
     scale: String,
-    /// Upscale algorithm (swinir, esc, bicubic, lanczos, spline)
-    #[arg(short = 'a', long = "algorithm", default_value = "swinir")]
+    /// Upscale algorithm (esc, swinir, bicubic, lanczos, spline)
+    #[arg(short = 'a', long = "algorithm", default_value = "esc")]
     algorithm: String,
     /// Output quality (0=lossless, 18=visually near-lossless)
     #[arg(long, default_value_t = 18)]
     crf: u32,
-    /// TorchScript model path (.pt). Defaults to weights/swinir_real_x{scale}_traced.pt
-    /// (swinir) or weights/esc_real_x4_traced.pt (esc)
+    /// TorchScript model path (.pt). Defaults to weights/esc_real_x4_traced.pt (esc)
+    /// or weights/swinir_real_x{scale}_traced.pt (swinir)
     #[arg(short = 'm', long = "model")]
     model: Option<PathBuf>,
-    /// Tile size for AI models (must be multiple of 8, 0 = no tiling)
-    #[arg(long = "tile-size", default_value_t = 256)]
+    /// Tile size for AI models (must be multiple of 8, 0 = whole frame).
+    /// Use e.g. 256 if a large input runs out of GPU memory
+    #[arg(long = "tile-size", default_value_t = 0)]
     tile_size: u32,
     /// Print per-frame profiling breakdown (first frame only)
     #[arg(long)]
     profile: bool,
+    /// Use Float32 precision (default for swinir)
+    #[arg(long, group = "precision")]
+    fp32: bool,
     /// Use BFloat16 precision (faster, lower memory)
-    #[arg(long, conflicts_with = "fp16")]
+    #[arg(long, group = "precision")]
     bf16: bool,
-    /// Use Float16 precision (faster, lower memory; more precise than BF16)
-    #[arg(long)]
+    /// Use Float16 precision (default for esc; SwinIR does not support it)
+    #[arg(long, group = "precision")]
     fp16: bool,
 }
 
@@ -56,8 +60,11 @@ fn parse_scale(s: &str) -> Result<u32> {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let factor = parse_scale(&cli.scale)?;
-    let precision = Precision::from_flags(cli.bf16, cli.fp16);
+    let requested_precision = Precision::from_flags(cli.fp32, cli.bf16, cli.fp16);
     let model_kind = ModelKind::from_algorithm(&cli.algorithm);
+    let precision = model_kind
+        .map(|kind| requested_precision.unwrap_or(kind.default_precision()))
+        .unwrap_or(Precision::Fp32);
 
     let is_png = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
     if is_png(&cli.input) && is_png(&cli.output) {
@@ -90,7 +97,7 @@ fn main() -> Result<()> {
         )?;
     } else {
         anyhow::bail!(
-            "Unsupported algorithm: {} (swinir, esc, bicubic, lanczos, spline)",
+            "Unsupported algorithm: {} (esc, swinir, bicubic, lanczos, spline)",
             cli.algorithm
         );
     }

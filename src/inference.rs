@@ -69,11 +69,16 @@ pub enum Precision {
 }
 
 impl Precision {
-    pub fn from_flags(bf16: bool, fp16: bool) -> Self {
-        match (bf16, fp16) {
-            (_, true) => Precision::Fp16,
-            (true, false) => Precision::Bf16,
-            (false, false) => Precision::Fp32,
+    /// Precision requested by --fp32/--bf16/--fp16, or None if no flag was given.
+    pub fn from_flags(fp32: bool, bf16: bool, fp16: bool) -> Option<Self> {
+        if fp32 {
+            Some(Precision::Fp32)
+        } else if bf16 {
+            Some(Precision::Bf16)
+        } else if fp16 {
+            Some(Precision::Fp16)
+        } else {
+            None
         }
     }
 
@@ -572,9 +577,19 @@ mod tests {
 
     #[test]
     fn test_precision_from_flags() {
-        assert_eq!(Precision::from_flags(false, false), Precision::Fp32);
-        assert_eq!(Precision::from_flags(true, false), Precision::Bf16);
-        assert_eq!(Precision::from_flags(false, true), Precision::Fp16);
+        assert_eq!(Precision::from_flags(false, false, false), None);
+        assert_eq!(
+            Precision::from_flags(true, false, false),
+            Some(Precision::Fp32)
+        );
+        assert_eq!(
+            Precision::from_flags(false, true, false),
+            Some(Precision::Bf16)
+        );
+        assert_eq!(
+            Precision::from_flags(false, false, true),
+            Some(Precision::Fp16)
+        );
     }
 
     #[test]

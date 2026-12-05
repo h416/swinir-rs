@@ -28,20 +28,20 @@ cd swinir-rs
 
 ### 1. Download pre-traced models
 
-Download the BF16-compatible TorchScript models from [GitHub Releases](https://github.com/h416/swinir-rs/releases/tag/v0.2.0) and place them in `weights/`:
-
-```bash
-curl -L -o weights/swinir_real_x2_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.2.0/swinir_real_x2_traced.pt
-curl -L -o weights/swinir_real_x4_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.2.0/swinir_real_x4_traced.pt
-```
-
-For ESC-Real (`-a esc`), download the TorchScript model from [v0.3.1](https://github.com/h416/swinir-rs/releases/tag/v0.3.1):
+Download the ESC-Real TorchScript model (used by default) from [v0.3.1](https://github.com/h416/swinir-rs/releases/tag/v0.3.1) and place it in `weights/`:
 
 ```bash
 curl -L -o weights/esc_real_x4_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.3.1/esc_real_x4_traced.pt
 ```
 
 It is converted from the official [ESC](https://github.com/dslisleedh/ESC) `ESC_Real_X4_GAN.pth` weights, distributed under the MIT License (see [licenses/ESC-LICENSE](licenses/ESC-LICENSE)).
+
+For SwinIR (`-a swinir`), download the BF16-compatible models from [v0.2.0](https://github.com/h416/swinir-rs/releases/tag/v0.2.0):
+
+```bash
+curl -L -o weights/swinir_real_x2_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.2.0/swinir_real_x2_traced.pt
+curl -L -o weights/swinir_real_x4_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.2.0/swinir_real_x4_traced.pt
+```
 
 Alternatively, export models yourself (see [Model Export](#model-export) and [ESC-Real](#esc-real) below).
 
@@ -76,48 +76,41 @@ The build script copies dylibs to `target/release/lib/` and sets rpath. The resu
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `-a`, `--algorithm` | `swinir` | Algorithm: `swinir`, `esc`, `bicubic`, `lanczos`, `spline` |
+| `-a`, `--algorithm` | `esc` | Algorithm: `esc`, `swinir`, `bicubic`, `lanczos`, `spline` |
 | `--crf` | `18` | Output quality (0 = lossless, 51 = lowest) |
-| `-m`, `--model` | auto | Custom TorchScript model path (.pt). Default: `weights/swinir_real_x{scale}_traced.pt` (swinir) or `weights/esc_real_x4_traced.pt` (esc) |
-| `--tile-size` | `256` | Tile size for AI models (must be multiple of 8, 0 = no tiling) |
+| `-m`, `--model` | auto | Custom TorchScript model path (.pt). Default: `weights/esc_real_x4_traced.pt` (esc) or `weights/swinir_real_x{scale}_traced.pt` (swinir) |
+| `--tile-size` | `0` | Tile size for AI models (must be multiple of 8, 0 = whole frame) |
+| `--fp32` | swinir | Use Float32 precision |
 | `--bf16` | off | Use BFloat16 precision (requires a BF16-compatible TorchScript model) |
-| `--fp16` | off | Use Float16 precision (ESC-Real only; SwinIR overflows FP16, use `--bf16`) |
+| `--fp16` | esc | Use Float16 precision (ESC-Real only; SwinIR overflows FP16, use `--bf16`) |
 | `--profile` | off | Print per-frame profiling breakdown |
 
 ### Tile Size
 
-`--tile-size` controls how the frame is split for processing. Setting it to the shorter side of the input video reduces tiling overhead and improves speed.
+By default (`--tile-size 0`) the entire frame is processed at once, which is fastest. For large inputs that run out of GPU memory, split the frame into tiles (a multiple of 8; larger tiles have less overhead):
 
-For example, with a 640x360 input:
 ```bash
-# Match the shorter side (360), rounded down to a multiple of 8
-./target/release/swinir-rs input.mp4 output.mp4 x2 --tile-size 360
+./target/release/swinir-rs input.mp4 output.mp4 x2 --tile-size 256
 ```
-
-Use `--tile-size 0` to process the entire frame at once (requires more GPU memory).
 
 ### Examples
 
 ```bash
-# SwinIR x2 upscale (default algorithm)
+# ESC-Real x2 upscale (defaults: -a esc --fp16 --tile-size 0)
 ./target/release/swinir-rs input.mp4 output.mp4 x2
 
-# SwinIR x4 upscale with high quality
+# ESC-Real x4 upscale with high quality
 ./target/release/swinir-rs input.mp4 output.mp4 x4 --crf 12
 
-# BFloat16 inference (requires a compatible model)
-./target/release/swinir-rs input.mp4 output.mp4 x2 --bf16
-
-# ESC-Real (faster) with FP16
-./target/release/swinir-rs input.mp4 output.mp4 x2 -a esc --fp16 --tile-size 0
+# SwinIR (FP32 by default; --bf16 is faster)
+./target/release/swinir-rs input.mp4 output.mp4 x2 -a swinir --bf16
 
 # lanczos interpolation via ffmpeg (no GPU needed)
 ./target/release/swinir-rs input.mp4 output.mp4 x2 -a lanczos
 
-# PNG image upscale (SwinIR or ESC-Real)
+# PNG image upscale (ESC-Real or SwinIR)
 ./target/release/swinir-rs input.png output.png x2
-./target/release/swinir-rs input.png output.png x4 --bf16
-./target/release/swinir-rs input.png output.png x4 -a esc --fp16
+./target/release/swinir-rs input.png output.png x4 -a swinir --bf16
 ```
 
 ## Algorithms
