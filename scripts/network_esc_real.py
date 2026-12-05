@@ -1,7 +1,7 @@
 """ESC-Real (x4) ported for TorchScript tracing on MPS.
 
 Adapted from https://github.com/dslisleedh/ESC (esc/archs/esc_real_arch.py),
-Copyright (c) Dongheon Lee, Seokju Yun, Youngmin Ro. MIT License.
+Copyright (c) 2025 Dongheon Lee. MIT License (see licenses/ESC-LICENSE).
 
 Paper: "Emulating Self-attention with Convolution for Efficient Image
 Super-Resolution", ICCV 2025.

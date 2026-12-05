@@ -35,9 +35,15 @@ curl -L -o weights/swinir_real_x2_traced.pt https://github.com/h416/swinir-rs/re
 curl -L -o weights/swinir_real_x4_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.2.0/swinir_real_x4_traced.pt
 ```
 
-Alternatively, export models yourself (see [Model Export](#model-export) below).
+For ESC-Real (`-a esc`), download the TorchScript model from [v0.3.0](https://github.com/h416/swinir-rs/releases/tag/v0.3.0):
 
-The ESC-Real model (`-a esc`) is exported locally from the official weights; see [ESC-Real](#esc-real).
+```bash
+curl -L -o weights/esc_real_x4_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.3.0/esc_real_x4_traced.pt
+```
+
+It is converted from the official [ESC](https://github.com/dslisleedh/ESC) `ESC_Real_X4_GAN.pth` weights, distributed under the MIT License (see [licenses/ESC-LICENSE](licenses/ESC-LICENSE)).
+
+Alternatively, export models yourself (see [Model Export](#model-export) and [ESC-Real](#esc-real) below).
 
 ### 2. Build
 
@@ -210,6 +216,6 @@ Apache-2.0
 ## Acknowledgments
 
 - [SwinIR](https://github.com/JingyunLiang/SwinIR) by Liang et al. -- the original SwinIR model and pretrained weights
-- [ESC](https://github.com/dslisleedh/ESC) by Lee et al. (MIT License) -- the ESC-Real model and pretrained weights; `scripts/network_esc_real.py` is adapted from it
+- [ESC](https://github.com/dslisleedh/ESC) by Lee et al. (MIT License, see [licenses/ESC-LICENSE](licenses/ESC-LICENSE)) -- the ESC-Real model and pretrained weights; `scripts/network_esc_real.py` is adapted from it
 - [tch-rs](https://github.com/LaurentMazare/tch-rs) -- Rust bindings for PyTorch/libtorch
 - [Claude Code](https://claude.ai/code) -- AI coding assistant used in development
