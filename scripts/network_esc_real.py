@@ -9,9 +9,10 @@ Super-Resolution", ICCV 2025.
 Changes from the original, all inference-only and weight-compatible with
 ESC_Real_X4_{GAN,MSE}.pth (the Flex-attention checkpoints):
   - einops/basicsr dependencies removed (plain reshape/permute).
-  - Attention uses the exact relative position bias (the original's 'Naive'
-    path) with explicit matmul/softmax, which is faster than SDPA on MPS;
-    Flex/FlashBias are CUDA-only.
+  - Attention computes the exact relative position bias. By default q/k/v
+    are zero-padded from head_dim 16 to 64 so that MPS
+    scaled_dot_product_attention takes its fast path (see ATTN_MODES);
+    the original Flex/FlashBias paths are CUDA-only.
   - The relative position index is computed from arange on the fly instead
     of being stored, keeping the TorchScript file small.
   - ConvolutionalAttention uses split/cat instead of in-place slice writes.
@@ -98,18 +99,35 @@ def relative_position_index(window_size: int, device: torch.device) -> torch.Ten
     return rel_h * (2 * window_size - 1) + rel_w
 
 
+# Attention implementations:
+#   "sdpa64"    exact; q/k/v zero-padded to head_dim 64 so that MPS SDPA takes its
+#               fast path (other head dims fall back to a much slower kernel).
+#   "baddbmm"   exact; per-head baddbmm + softmax + bmm.
+#   "flashbias" ESC FlashBias checkpoints (ESC_Real_FB_R48_*): the bias is learned
+#               as rank-R factors concatenated to q/k; SDPA without mask, head_dim 64.
+ATTN_MODES = ("sdpa64", "baddbmm", "flashbias")
+SDPA_HEAD_DIM = 64
+
+
 class WindowAttention(nn.Module):
-    def __init__(self, dim: int, window_size: int, num_heads: int, matmul_attn: bool = True):
+    def __init__(self, dim: int, window_size: int, num_heads: int,
+                 attn_mode: str = "sdpa64", flashbias_rank: int = 48):
         super().__init__()
-        self.matmul_attn = matmul_attn
+        assert attn_mode in ATTN_MODES, attn_mode
+        self.attn_mode = attn_mode
         self.dim = dim
         self.window_size = window_size
         self.num_heads = num_heads
         self.to_qkv = nn.Conv2d(dim, dim * 3, 1, 1, 0)
         self.to_out = nn.Conv2d(dim, dim, 1, 1, 0)
-        self.relative_position_bias = nn.Parameter(
-            torch.zeros(num_heads, (2 * window_size - 1) ** 2)
-        )
+        n = window_size * window_size
+        if attn_mode == "flashbias":
+            self.flashbias_q = nn.Parameter(torch.zeros(num_heads, n, flashbias_rank))
+            self.flashbias_k = nn.Parameter(torch.zeros(num_heads, n, flashbias_rank))
+        else:
+            self.relative_position_bias = nn.Parameter(
+                torch.zeros(num_heads, (2 * window_size - 1) ** 2)
+            )
 
     def forward(self, x: torch.Tensor, rpe_index: torch.Tensor) -> torch.Tensor:
         ws = self.window_size
@@ -123,36 +141,66 @@ class WindowAttention(nn.Module):
         head_dim = c // heads
 
         qkv = self.to_qkv(x)
-        # 'b (qkv heads c) (h wh) (w ww) -> qkv (b h w) heads (wh ww) c'
-        qkv = qkv.reshape(b, 3, heads, head_dim, h_div, ws, w_div, ws)
-        qkv = qkv.permute(1, 0, 4, 6, 2, 5, 7, 3)
-        qkv = qkv.reshape(3, b * h_div * w_div, heads, ws * ws, head_dim)
-        q, k, v = qkv[0], qkv[1], qkv[2]
-
         n = ws * ws
-        bias = self.relative_position_bias[:, rpe_index.reshape(-1)].reshape(1, heads, n, n)
-        if self.matmul_attn:
-            # Explicit matmul/softmax: faster than SDPA on MPS (esp. BF16).
-            score = (q * head_dim ** -0.5) @ k.transpose(-2, -1) + bias.type_as(q)
-            out = F.softmax(score, dim=-1) @ v
-        else:
-            out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias.type_as(q))
+        scale = head_dim ** -0.5
 
-        # '(b h w) heads (wh ww) c -> b (heads c) (h wh) (w ww)'
-        out = out.reshape(b, h_div, w_div, heads, ws, ws, head_dim)
-        out = out.permute(0, 3, 6, 1, 4, 2, 5)
+        if self.attn_mode == "baddbmm":
+            bias = self.relative_position_bias[:, rpe_index.reshape(-1)].reshape(heads, n, n)
+            # Heads-first layout: 'b (qkv heads c) (h wh) (w ww) -> qkv heads (b h w) (wh ww) c'
+            qkv = qkv.reshape(b, 3, heads, head_dim, h_div, ws, w_div, ws)
+            qkv = qkv.permute(1, 2, 0, 4, 6, 5, 7, 3)
+            qkv = qkv.reshape(3, heads, b * h_div * w_div, n, head_dim)
+            q = qkv[0] * scale
+            k, v = qkv[1], qkv[2]
+            bias = bias.type_as(q)
+            # Per-head baddbmm fuses the bias add into QK^T (a broadcast add is
+            # slow on MPS).
+            outs = []
+            for i in range(heads):
+                score = torch.baddbmm(bias[i], q[i], k[i].transpose(1, 2))
+                outs.append(torch.bmm(F.softmax(score, dim=-1), v[i]))
+            out = torch.stack(outs, dim=0)  # heads (b h w) (wh ww) c
+            # 'heads (b h w) (wh ww) c -> b (heads c) (h wh) (w ww)'
+            out = out.reshape(heads, b, h_div, w_div, ws, ws, head_dim)
+            out = out.permute(1, 0, 6, 2, 4, 3, 5)
+        else:
+            # 'b (qkv heads c) (h wh) (w ww) -> qkv (b h w) heads (wh ww) c'
+            qkv = qkv.reshape(b, 3, heads, head_dim, h_div, ws, w_div, ws)
+            qkv = qkv.permute(1, 0, 4, 6, 2, 5, 7, 3)
+            qkv = qkv.reshape(3, b * h_div * w_div, heads, n, head_dim)
+            q, k, v = qkv[0], qkv[1], qkv[2]
+            if self.attn_mode == "sdpa64":
+                bias = self.relative_position_bias[:, rpe_index.reshape(-1)].reshape(1, heads, n, n)
+                pad = SDPA_HEAD_DIM - head_dim
+                # Zero padding leaves q.k and the output unchanged.
+                out = F.scaled_dot_product_attention(
+                    F.pad(q, (0, pad)), F.pad(k, (0, pad)), F.pad(v, (0, pad)),
+                    attn_mask=bias.type_as(q), scale=scale,
+                )[..., :head_dim]
+            else:  # flashbias: [q*s, Uq] . [k, Uk]^T = s*q.k + Uq.Uk^T
+                bwin = q.shape[0]
+                fq = self.flashbias_q.type_as(q).unsqueeze(0).expand(bwin, -1, -1, -1)
+                fk = self.flashbias_k.type_as(q).unsqueeze(0).expand(bwin, -1, -1, -1)
+                q_cat = torch.cat([q * scale, fq], dim=-1)
+                k_cat = torch.cat([k, fk], dim=-1)
+                v_cat = F.pad(v, (0, q_cat.shape[-1] - head_dim))
+                out = F.scaled_dot_product_attention(q_cat, k_cat, v_cat, scale=1.0)[..., :head_dim]
+            # '(b h w) heads (wh ww) c -> b (heads c) (h wh) (w ww)'
+            out = out.reshape(b, h_div, w_div, heads, ws, ws, head_dim)
+            out = out.permute(0, 3, 6, 1, 4, 2, 5)
         out = out.reshape(b, heads * head_dim, hp, wp)
         return self.to_out(out[:, :, :h, :w])
 
 
 class Block(nn.Module):
     def __init__(self, dim: int, pdim: int, conv_blocks: int, window_size: int,
-                 num_heads: int, exp_ratio: int, matmul_attn: bool = True):
+                 num_heads: int, exp_ratio: int, attn_mode: str = "sdpa64",
+                 flashbias_rank: int = 48):
         super().__init__()
         self.ln_proj = LayerNorm2d(dim)
         self.proj = ConvFFN(dim, 3, 2)
         self.ln_attn = LayerNorm2d(dim)
-        self.attn = WindowAttention(dim, window_size, num_heads, matmul_attn)
+        self.attn = WindowAttention(dim, window_size, num_heads, attn_mode, flashbias_rank)
         self.lns = nn.ModuleList([LayerNorm2d(dim) for _ in range(conv_blocks)])
         self.pconvs = nn.ModuleList([ConvAttnWrapper(dim, pdim) for _ in range(conv_blocks)])
         self.convffns = nn.ModuleList([ConvFFN(dim, 3, exp_ratio) for _ in range(conv_blocks)])
@@ -180,14 +228,15 @@ class ESCReal(nn.Module):
     def __init__(self, dim: int = 64, pdim: int = 16, kernel_size: int = 13,
                  n_blocks: int = 10, conv_blocks: int = 5, window_size: int = 32,
                  num_heads: int = 4, upscaling_factor: int = 4, exp_ratio: int = 2,
-                 matmul_attn: bool = True):
+                 attn_mode: str = "sdpa64", flashbias_rank: int = 48):
         super().__init__()
         assert upscaling_factor == 4, "ESC-Real checkpoints are x4 only"
         self.window_size = window_size
         self.plk_filter = nn.Parameter(torch.zeros(pdim, pdim, kernel_size, kernel_size))
         self.proj = nn.Conv2d(3, dim, 3, 1, 1)
         self.blocks = nn.ModuleList([
-            Block(dim, pdim, conv_blocks, window_size, num_heads, exp_ratio, matmul_attn)
+            Block(dim, pdim, conv_blocks, window_size, num_heads, exp_ratio, attn_mode,
+                  flashbias_rank)
             for _ in range(n_blocks)
         ])
         self.last = nn.Conv2d(dim, dim, 3, 1, 1)

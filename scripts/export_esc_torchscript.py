@@ -7,6 +7,8 @@ Output: weights/esc_real_x4_traced.pt
 
 Weights (MIT): https://github.com/dslisleedh/ESC/releases/tag/1.0.0
   ESC_Real_X4_GAN.pth (perceptual) or ESC_Real_X4_MSE.pth (fidelity).
+  FlashBias checkpoints (ESC_Real_FB_R48_*.pth) are detected automatically;
+  they are separately fine-tuned models, not faster than the default here.
 """
 
 import argparse
@@ -32,7 +34,10 @@ def main() -> None:
 
     state = torch.load(args.weights, map_location="cpu", weights_only=True)
     state = state.get("params_ema", state.get("params", state))
-    model = ESCReal()
+    attn_mode = "flashbias" if "blocks.0.attn.flashbias_q" in state else "sdpa64"
+    rank = state["blocks.0.attn.flashbias_q"].shape[-1] if attn_mode == "flashbias" else 48
+    print(f"Attention: {attn_mode}")
+    model = ESCReal(attn_mode=attn_mode, flashbias_rank=rank)
     model.load_checkpoint(state)
     model.eval().float()
 

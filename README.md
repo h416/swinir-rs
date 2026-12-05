@@ -5,7 +5,7 @@ AI video/image upscaling on Apple Silicon using [SwinIR](https://github.com/Jing
 ## Features
 
 - **SwinIR super-resolution** -- x2 and x4 upscaling for real-world video and PNG images
-- **ESC-Real super-resolution** -- a lighter real-world model, about 1.4-1.5x faster than SwinIR on MPS with comparable quality (x4 model; x2 output is downscaled on the GPU)
+- **ESC-Real super-resolution** -- a lighter real-world model, about 2.6-2.8x faster than SwinIR on MPS with comparable quality (x4 model; x2 output is downscaled on the GPU)
 - **MPS GPU acceleration** -- runs on Apple Silicon GPU via Metal Performance Shaders
 - **BFloat16 / Float16 inference** -- optional BF16 or FP16 mode with compatible TorchScript models; performance depends on the model and hardware
 - **Tiled processing** -- handles large frames with configurable tile size and overlap blending
@@ -35,10 +35,10 @@ curl -L -o weights/swinir_real_x2_traced.pt https://github.com/h416/swinir-rs/re
 curl -L -o weights/swinir_real_x4_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.2.0/swinir_real_x4_traced.pt
 ```
 
-For ESC-Real (`-a esc`), download the TorchScript model from [v0.3.0](https://github.com/h416/swinir-rs/releases/tag/v0.3.0):
+For ESC-Real (`-a esc`), download the TorchScript model from [v0.3.1](https://github.com/h416/swinir-rs/releases/tag/v0.3.1):
 
 ```bash
-curl -L -o weights/esc_real_x4_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.3.0/esc_real_x4_traced.pt
+curl -L -o weights/esc_real_x4_traced.pt https://github.com/h416/swinir-rs/releases/download/v0.3.1/esc_real_x4_traced.pt
 ```
 
 It is converted from the official [ESC](https://github.com/dslisleedh/ESC) `ESC_Real_X4_GAN.pth` weights, distributed under the MIT License (see [licenses/ESC-LICENSE](licenses/ESC-LICENSE)).
@@ -143,10 +143,13 @@ The model's native scale is detected at load time. When it is a multiple of the 
 | SwinIR | x2 | FP32 | 360 | 4.60 s/frame |
 | SwinIR | x2 | BF16 | 360 | 2.64 s/frame |
 | SwinIR | x4 | BF16 | 360 | 2.79 s/frame |
-| ESC-Real | x4 | BF16 | 360 | 1.94 s/frame |
-| ESC-Real | x4 | FP16 | 360 | 1.90 s/frame |
-| ESC-Real | x2 | FP16 | 360 | 1.94 s/frame |
-| ESC-Real | x2 | FP16 | 0 (whole frame) | 1.74 s/frame |
+| ESC-Real | x4 | BF16 | 360 | 1.01 s/frame |
+| ESC-Real | x4 | FP16 | 360 | 1.07 s/frame |
+| ESC-Real | x2 | FP16 | 360 | 1.05 s/frame |
+| ESC-Real | x2 | FP16 | 0 (whole frame) | 0.97 s/frame |
+| ESC-Real | x2 | BF16 | 0 (whole frame) | 0.96 s/frame |
+
+ESC-Real's window attention has 16-dim heads. On MPS, `scaled_dot_product_attention` only takes its fast path for 32/64-dim heads, so the exported model zero-pads q/k/v from 16 to 64 dims (the zeros add nothing to q·k and the extra output dims are dropped, so the result is unchanged). This makes the v0.3.1 model about 1.8x faster than v0.3.0 (1.74 → 0.97 s/frame at x2 FP16 whole frame). The v0.3.0 model file still works but runs at the old speed; re-download it from v0.3.1.
 
 ## Model Export
 
@@ -180,7 +183,7 @@ python scripts/export_torchscript.py --from-torchscript
 
 ### ESC-Real
 
-[ESC](https://github.com/dslisleedh/ESC) (Emulating Self-attention with Convolution, ICCV 2025, MIT License) replaces most self-attention with convolutions. `scripts/network_esc_real.py` is an inference-only port of `ESCReal` without einops/basicsr, using explicit matmul attention with the exact relative position bias (faster than SDPA on MPS; the official FlexAttention/FlashBias paths are CUDA-only).
+[ESC](https://github.com/dslisleedh/ESC) (Emulating Self-attention with Convolution, ICCV 2025, MIT License) replaces most self-attention with convolutions. `scripts/network_esc_real.py` is an inference-only port of `ESCReal` without einops/basicsr, computing attention with the exact relative position bias. The 16-dim attention heads are zero-padded to 64 so that MPS `scaled_dot_product_attention` takes its fast path (the result is unchanged; the official FlexAttention/FlashBias paths are CUDA-only).
 
 1. Download `ESC_Real_X4_GAN.pth` (or `ESC_Real_X4_MSE.pth` for higher fidelity) from the [ESC releases](https://github.com/dslisleedh/ESC/releases/tag/1.0.0) into `weights/`:
    ```bash
